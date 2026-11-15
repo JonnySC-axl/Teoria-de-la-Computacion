@@ -16,6 +16,9 @@
 #define MAX_SIM 15
 #define MAX_CAD 100
 
+#define ANCHO_ETQ 3
+#define SEPARACION_MIN 12
+
 #ifdef _WIN32
 #include <windows.h>
 #else 
@@ -314,46 +317,121 @@ void imprimirConjunto(int total, int conj[]){
     printf("} \n");
 }
 
+void ponerChar(char *lienzo, int ancho, int y, int x, char c){
+    char *p = &lienzo[y * ancho + x];
+    if(*p == ' ' || *p == '-')
+        *p = c;
+    else if((*p == '/' && c == '\\') || (*p == '\\' && c == '/'))
+        *p = 'x';
+}
+
+void trazarLinea(char *lienzo, int ancho, int y0, int x0, int y1, int x1){
+    int y = y0;
+    for(int x = x0; x <= x1; x++){
+        char c= '-';
+        if(y < y1){
+            y++;
+            c = '\\';
+        } else if(y > y1)
+            c = '/';
+        
+        ponerChar(lienzo, ancho, y, x, c);
+        if(c == '/')
+            y--;
+    }
+}
+
 void red(AFN *a, const char *cad){
     int total = a->nestados;
-    int actual[total + 1], sig[total + 1];
+    int largo = (int) strlen(cad);
 
-    for(int e = 0; e <= total; e++)
-        actual[e] = 0;
-    actual[a->inicial] = 1;
-
-    printf("Inicio: ");
-    imprimirConjunto(total, actual);
-
-    for(int k = 0; cad[k]; k++){
-        int s = pAlfabeto(a, cad[k]);
-        for(int e = 0; e <= total; e++)
-            sig[e] = 0;
-
-        printf("\n Con '%c': \n", cad[k]);
-        for(int e = 1; e <= total; e++){
-            if(!actual[e])
-                continue;
-            printf(" %d -> ", e);
-            for(int x = 0; x < a->tabla[e].conteo[s]; x++){
-                int d = a->tabla[e].destinos[s][x];
-                printf(x ? ",%d" : "%d", d);
-                sig[d] = 1;
-            }
-            printf("\n");
-        }
-        for(int e = 0; e <= total; e++)
-            actual[e] = sig[e];
-        printf("Estados: ");
-        imprimirConjunto(total, actual);
+    int (*nivel)[total + 1] = calloc(largo + 1, sizeof *nivel);
+    int (*fila)[total + 1] = calloc(largo + 1, sizeof *fila);
+    if(nivel == NULL || fila == NULL){
+        printf("Sin memoria para dibujar la red \n");
+        free(nivel);
+        free(fila);
+        return;
     }
 
-    int acepta = 0;
+    nivel[0][a->inicial] = 1;
+    for(int k = 0; k < largo; k++){
+        int s = pAlfabeto(a, cad[k]);
+        for(int e = 1; e <= total; e++)
+            if(nivel[k][e])
+                for(int x = 0; x < a->tabla[e].conteo[s]; x++)
+                    nivel[k + 1][a->tabla[e].destinos[s][x]] = 1;
+    }
+
+    int maxEstados = 1;
+    for(int k = 0; k <= largo; k++){
+        int cnt = 0;
+        for(int e = 1; e <= total; e++)
+            if(nivel[k][e])
+                fila[k][e] = 1 + 2 * cnt++;
+        if(cnt > maxEstados)
+            maxEstados = cnt;
+    }
+
+    int alto = 1 + 2 * maxEstados;
+    int SEPARACION = SEPARACION_MIN;
+    if(SEPARACION < alto + 3)
+        SEPARACION = alto + 3;
+    int ancho = (largo + 1) * ANCHO_ETQ + largo * SEPARACION;
+    char *lienzo = malloc(alto * ancho);
+    if(lienzo == NULL){
+        printf("Sin memoria para dibujar \n");
+        free(nivel);
+        free(fila);
+        return;
+    }
+    memset(lienzo, ' ', alto * ancho);
+
+    for(int k = 0; k < largo; k++){
+        int x0 = k * (ANCHO_ETQ + SEPARACION) + ANCHO_ETQ;
+        int x1 = x0 + SEPARACION - 1;
+        lienzo[x0 + SEPARACION / 2] = cad[k];
+
+        int s = pAlfabeto(a, cad[k]);
+
+        for(int e = 1; e <= total; e++){
+            if(!nivel[k][e])
+                continue;
+            for(int x = 0; x < a->tabla[e].conteo[s]; x++){
+                int d = a->tabla[e].destinos[s][x];
+                trazarLinea(lienzo, ancho, fila[k][e], x0 + 1, fila[k + 1][d], x1 - 1);
+            }
+        }
+    }
+    for(int k = 0; k <= largo; k++){
+        int x = k * (ANCHO_ETQ + SEPARACION);
+        for(int e = 1; e <= total; e++){
+            if(!nivel[k][e])
+                continue;
+            char num[16];
+            snprintf(num, sizeof num, "%*d", ANCHO_ETQ, e);
+            memcpy(&lienzo[fila[k][e] * ancho + x], num, ANCHO_ETQ);
+        }
+    }
+
+    printf("Redpara '%s': \n", cad);
+    for(int y = 0; y < alto; y++){
+        int fin = ancho;
+        while(fin > 0 && lienzo[y * ancho + fin - 1] == ' ')
+            fin--;
+        printf(" %.*s\n", fin, &lienzo[y * ancho]);
+    }
+
+    int acepta = 0; 
     for(int e = 1; e <= total; e++)
-        if(actual[e] && edoFinal(a, e))
+        if(nivel[largo][e] && edoFinal(a, e))
             acepta = 1;
-    printf(acepta ? "\n Aceptada: se llego a un estado final \n"
-                    : "\n No aceptada: no se llego a un estado final \n");
+    printf(acepta ? "\n Aceptada, se llego a un edo final \n"
+                :  "\n No acetada, no se llego a un edo final \n");
+    
+    free(lienzo);
+    free(nivel);
+    free(fila);
 }
 
 void escribirRuta(FILE *f, long indice, const char *cad, int camino[], int largo){
