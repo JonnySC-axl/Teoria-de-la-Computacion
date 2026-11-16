@@ -18,6 +18,7 @@
 
 #define ANCHO_ETQ 3
 #define SEPARACION_MIN 12
+#define MAX_LARGO_PC 12
 
 #ifdef _WIN32
 #include <windows.h>
@@ -583,7 +584,7 @@ void jugarDosJugadores(int n, Jugador *j1, Jugador *j2){
     snprintf(evento, sizeof evento, "Inicio: J1 en %d, J2 en %d", posicion(j1), posicion(j2));
     cuadroJuego(n, j1, j2, evento, 1);
 
-    while(!(j1->terminado && j2->terminado) && !bloqueo){
+    while(!(j1->terminado && j2->terminado) && !bloqueo && ganador == 0){
         Jugador *yo = jug[turno];
         Jugador *otro = jug[1 - turno];
 
@@ -625,9 +626,12 @@ void jugarDosJugadores(int n, Jugador *j1, Jugador *j2){
         Jugador *j = jug[t];
         printf("J%d: %s en la casilla %d (su final es: %d) \n", j->id, j->llego ? "llego" : "no llego", posicion(j), j->final);
     }
-    if(ganador)
-        printf("Ganador: Jugador %d \n", ganador);
-    else
+    if(ganador){
+        Jugador *g = jug[ganador - 1];
+        Jugador *p = jug[2 - ganador];
+        printf("Ganador: Jugador %d \n", g->id, g->final);
+        printf("Jugador %d se quedo en la casila %d \n", p->id, posicion(p));
+    } else
         printf("Sin ganador \n");
 }
 
@@ -701,7 +705,7 @@ void modoContraComputadora(int n){
         return;
     }
 
-    if(!prepararJugador(&j1, "Aceptadas_J1.txt", "No_Aceptadas_J1.txt")){
+    if(!prepararJugador(&j1, "AceptadasJ1.txt", "NoAceptadas_J1.txt")){
         fAFN(&j1.afn);
         return;
     }
@@ -709,11 +713,44 @@ void modoContraComputadora(int n){
     generarCadena(pc.cad, (int) strlen(j1.cad));
     printf("La computadora eligio la cadena %s \n", pc.cad);
 
-    if(prepararJugador(&pc, "Aceptadas_J2.txt", "No_Aceptadas_J2.txt"))
+    if(prepararJugador(&pc, "AceptadasJ2.txt", "NoAceptadas_J2.txt"))
         jugarDosJugadores(n, &j1, &pc);
 
     fAFN(&j1.afn);
     fAFN(&pc.afn);
+}
+
+void PCvsPC(int n){
+    Jugador pc1 = {0}, pc2 = {0};
+
+    pc1.id = 1;
+    pc1.inicial = 1;
+    pc1.final = n * n;
+
+    pc2.id = 2;
+    pc2.inicial = n;
+    pc2.final = n * (n - 1) + 1;
+
+    int minimo = n - 1;
+    int maximo = 2 * n;
+    if(maximo > MAX_LARGO_PC)
+        maximo = MAX_LARGO_PC;
+    if(minimo > maximo)
+        minimo = maximo;
+    int largo = minimo + rand() % (maximo - minimo + 1);
+
+    generarCadena(pc1.cad, largo);
+    generarCadena(pc2.cad, largo);
+    printf("\n Largo de las cadenas: %d \n", largo);
+    printf("La computadora 1 (J1) eligio la cadena: %s \n", pc1.cad);
+    printf("La computadora 2 (J2) eligio la cadena: %s \n", pc2.cad);
+
+    if(prepararJugador(&pc1, "Aceptadas_J1.txt", "NoAceptadas_J1.txt") &&
+        prepararJugador(&pc2, "Aceptadas_J2.txt", "NoAceptadas_J2.txt"))
+        jugarDosJugadores(n, &pc1, &pc2);
+    
+    fAFN(&pc1.afn);
+    fAFN(&pc2.afn);
 }
 
 int main(void){
@@ -736,6 +773,7 @@ int main(void){
     printf("\n 1) Un jugador \n");
     printf("\n 2) Dos jugadores \n");
     printf("\n 3) Jugador 1 vs computadora \n");
+    printf("\n 4) Computadora vs Computadora \n"); 
     printf("\n Opcion: \n");
     if(scanf("%d", &opcion) != 1){
         printf("Opcion invalida \n");
@@ -757,6 +795,12 @@ int main(void){
                 printf("Para jugar contra la computadora el tablero debe de ser al menos 3 * 3 \n");
             else
                 modoContraComputadora(n);
+            break;
+        case 4:
+            if(n < 3)
+                printf("Para computadora vs Computadora el tablero debe de sr al menos de 3 * 3");
+            else 
+                PCvsPC(n);
             break;
         default: 
             printf("Opcion invalida \n");
