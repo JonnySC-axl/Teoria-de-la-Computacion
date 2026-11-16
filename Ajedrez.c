@@ -678,6 +678,44 @@ void modoDosJugadores(int n){
     fAFN(&j2.afn);
 }
 
+void generarCadena(char *cad, int largo){
+    for(int k = 0; k < largo; k++)
+        cad[k] = (rand() % 2) ? 'r' : 'b';
+    cad[largo] = '\0';
+}
+
+void modoContraComputadora(int n){
+    Jugador j1 = {0}, pc = {0};
+
+    j1.id = 1;
+    j1.inicial = 1;
+    j1.final = n * n;
+
+    pc.id = 2;
+    pc.inicial = n;
+    pc.final = n * (n - 1) + 1;
+
+    printf("Cadena de movimientos del Jugador 1 (r/b): ");
+    if(scanf("%99s", j1.cad) != 1){
+        printf("Cadena invalida \n");
+        return;
+    }
+
+    if(!prepararJugador(&j1, "Aceptadas_J1.txt", "No_Aceptadas_J1.txt")){
+        fAFN(&j1.afn);
+        return;
+    }
+
+    generarCadena(pc.cad, (int) strlen(j1.cad));
+    printf("La computadora eligio la cadena %s \n", pc.cad);
+
+    if(prepararJugador(&pc, "Aceptadas_J2.txt", "No_Aceptadas_J2.txt"))
+        jugarDosJugadores(n, &j1, &pc);
+
+    fAFN(&j1.afn);
+    fAFN(&pc.afn);
+}
+
 int main(void){
     int n, opcion;
 
@@ -697,6 +735,7 @@ int main(void){
 
     printf("\n 1) Un jugador \n");
     printf("\n 2) Dos jugadores \n");
+    printf("\n 3) Jugador 1 vs computadora \n");
     printf("\n Opcion: \n");
     if(scanf("%d", &opcion) != 1){
         printf("Opcion invalida \n");
@@ -712,6 +751,12 @@ int main(void){
                 printf("Para dos jugadores el tablero debe de ser al menos 3x3 \n");
             else
                 modoDosJugadores(n);
+            break;
+        case 3: 
+            if(n < 3)
+                printf("Para jugar contra la computadora el tablero debe de ser al menos 3 * 3 \n");
+            else
+                modoContraComputadora(n);
             break;
         default: 
             printf("Opcion invalida \n");
