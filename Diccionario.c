@@ -5,6 +5,7 @@
 #define MAX_PALABRAS 16
 #define MAX_LARGO_PALABRA 32
 #define ARCHIVO_PALABRAS "palabras.txt"
+#define MAX_LETRAS 26
 
 static const char *PALABRAS_POR_DEFECTO[] = {
     "explosivo", "muerte", "masacre", "armas", "asesinar", "odio", "venganza", "ataque"
@@ -17,6 +18,14 @@ typedef struct{
     int largo[MAX_PALABRAS];
     int n;
 } Palabras;
+
+typedef struct {
+    char letras[MAX_LETRAS + 1];
+    int nletras;
+    int otro;
+    int ncolumnas;
+    int columna[256];
+}Alfabeto;
 
 int normalizarPalabras(char *pal){
     if(pal[0] == '\0')
@@ -98,13 +107,65 @@ void imprimirPalabras(const Palabras *p){
         printf(" %2d) %-12s (%d letras) \n", i + 1, p->texto[i], p->largo[i]);
 }
 
+void construirAlfabeto(Alfabeto *a, const Palabras *p){
+    int usada[MAX_LETRAS] = {0};
+
+    for(int i = 0; i < p->n; i++)
+        for(int j = 0; j < p->largo[i]; j++)
+            usada[p->texto[i][j] - 'a'] = 1;
+
+    a->nletras = 0;
+    for(int k = 0; k < MAX_LETRAS; k++)
+        if(usada[k])
+            a->letras[a->nletras++] = (char)('a' + k);
+    a->letras[a->nletras] = '\0';
+
+    a->otro = a->nletras;
+    a->ncolumnas = a->nletras + 1;
+
+    for(int c = 0; c < 256; c++)
+        a->columna[c] = a->otro;
+
+    for(int k = 0; k < a->nletras; k++){
+        char minus = a->letras[k];
+        char mayus = (char) toupper((unsigned char) minus);
+        a->columna[(unsigned char) minus] = k;
+        a->columna[(unsigned char) mayus] = k;
+    }
+}
+
+int columnaDe(const Alfabeto *a, char c){
+    return a->columna[(unsigned char) c];
+}
+
+void imprimirAlfabeto(const Alfabeto *a, FILE *f){
+    fprintf(f, "Alfabeto (%d letras + otro = %d columnas): \n", a->nletras, a->ncolumnas);
+    for(int k = 0; k < a->nletras; k++)
+        fprintf(f, " col %2d: '%c' \n", k, a->letras[k]);
+    
+    fprintf(f, " col %2d: Otro (cualquier otro caracter) \n", a->otro);
+}
+
 int main(void){
     Palabras pal;
+    Alfabeto alf;
 
     if(cargarPalabras(&pal, ARCHIVO_PALABRAS) == 0){
         printf("No hay palabras para buscar \n");
         return 1;
     }
     imprimirPalabras(&pal);
+    ("\n");
+
+    construirAlfabeto(&alf, &pal);
+    imprimirAlfabeto(&alf, stdout);
+
+    const char *prueba = "Muerte, bi";
+    printf("Prueba con \"%s\": \n", prueba);
+    for(int i = 0; prueba[i]; i++){
+        int col = columnaDe(&alf, prueba[i]);
+
+        printf("'%c' -> col %2d%s \n", prueba[i], col, col == alf.otro ? " (otro)" : "");
+    }
     return 0;
 }
