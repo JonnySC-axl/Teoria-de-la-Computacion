@@ -47,6 +47,18 @@ typedef struct{
     int nfinales;
 }NFA;
 
+typedef struct{
+    int nestados;
+    int maxEstados;
+    int ncolumnas;
+    int inicial;
+    int (*trans)[MAX_COLUMNAS];
+    int **subconj;
+    int *tamanio;
+    int *palabraDe;
+    int nfinales;
+}DFA;
+
 int normalizarPalabras(char *pal){
     if(pal[0] == '\0')
         return 0;
@@ -300,46 +312,236 @@ void liberarNFA(NFA *a){
     a->palabraDe = NULL;
 }
 
+void mover(const NFA *nfa, const int *conj, int n, int col, int *dest, int *ndest){
+    *ndest = 0;
+
+    for(int i = 0; i < n; i++){
+        const Transiciones *t = &nfa->tabla[conj[i]];
+        for(int j = 0; j < t->conteo[col]; j++){
+            int d = t->destinos[col][j];
+
+            int existe = 0;
+            for(int k = 0; k < *ndest; k++)
+                if(dest[k] == d){
+                    existe = 1;
+                    break;
+                }
+                if(!existe)
+                    dest[(*ndest)++] = d;
+        }
+    }
+}
+
+int subconjuntosIguales(const int *a, int na, const int *b, int nb){
+    if(na != nb)
+        return 0;
+    for(int i = 0; i < na; i++){
+        int enc = 0;
+        for(int j = 0; j < nb; j++)
+            if(a[i] == b[j]){
+                enc = 1;
+                break;
+            }
+        if(!enc)
+            return 0;
+    }
+    return 1;
+}
+
+void ordenarSubconjunto(int *conj, int n){
+    for(int i = 1; i < n; i++){
+        int valor = conj[i];
+        int j = i - 1;
+        while(j >= 0 && conj[j] > valor){
+            conj[j + 1] = conj[j];
+            j--;
+        }
+        conj[j + 1] = valor;
+    }
+}
+
+int buscarSubconjunto(const DFA *d, const int *conj, int n){
+    for(int i = 0; i < d->nestados; i++)
+        if(subconjuntosIguales(d->subconj[i], d->tamanio[i], conj, n))
+            return i;
+    return -1;
+}
+
+int nuevoEstadoDFA(DFA *d, const int *conj, int n){
+    if(d->nestados == d->maxEstados){
+        printf("Se supero el maximo de %d estados del DFA \n", d->maxEstados);
+        return -1;
+    }
+    int id = d->nestados++;
+    memcpy(d->subconj[id], conj, n * sizeof(int));
+    d->tamanio[id] = n;
+    return id;
+}
+
+void liberarDFA(DFA *d){
+    if(d->subconj != NULL)
+        for(int i = 0; i < d->maxEstados; i++)
+            free(d->subconj[i]);
+    free(d->subconj);
+    free(d->trans);
+    free(d->tamanio);
+    free(d->palabraDe);
+    d->subconj = NULL;
+    d->trans = NULL;
+    d->tamanio = NULL;
+    d->palabraDe = NULL;
+}
+
+int construirDFA(DFA *d, const NFA *nfa){
+    memset(d, 0, sizeof *d);
+    d->maxEstados = nfa->nestados;
+    d->ncolumnas = nfa->ncolumnas;
+    d->inicial = 0;
+
+    d->trans = calloc(d->maxEstados, sizeof *d->trans);
+    d->subconj = calloc(d->maxEstados, sizeof *d->subconj);
+    d->tamanio = calloc(d->maxEstados, sizeof *d->tamanio);
+    d->palabraDe = calloc(d->maxEstados, sizeof *d->palabraDe);
+    if(d->trans == NULL || d->subconj == NULL || d->tamanio == NULL || d->palabraDe == NULL){
+        printf("Sin memoria para el DFA \n");
+        liberarDFA(d);
+        return 0;
+    }
+    for(int i = 0; i < d->maxEstados; i++){
+        d->subconj[i] = malloc(nfa->nestados * sizeof(int));
+        if(d->subconj[i] == NULL){
+            printf("Sin memoria para los subconjuntos \n");
+            liberarDFA(d);
+            return 0;
+        }
+    }
+
+    int *cola = malloc(d->maxEstados * sizeof(int));
+    int *dest = malloc(nfa->nestados * sizeof(int));
+    if(cola == NULL || dest == NULL){
+        printf("Sin memoria para la contruccion \n");
+        free(cola);
+        free(dest);
+        liberarDFA(d);
+        return 0;
+    }
+    int inicial[1] = { nfa->inicial};
+    nuevoEstadoDFA(d, inicial, 1);
+
+    int frente = 0, fin = 0;
+    cola[fin++] = 0;
+
+    while(frente < fin){
+        int actual = cola[frente++];
+
+        for(int col = 0; col < d->ncolumnas; col++){
+            int ndest;
+            mover(nfa, d->subconj[actual], d->tamanio[actual], col, dest, &ndest);
+
+            if(ndest == 0){
+                d->trans[actual][col] = -1;
+                continue;
+            }
+            ordenarSubconjunto(dest, ndest);
+            int destino = buscarSubconjunto(d, dest, ndest);
+            if(destino == -1){
+                destino = nuevoEstadoDFA(d, dest, ndest);
+                if(destino == -1){
+                    free(cola);
+                    free(dest);
+                    liberarDFA(d);
+                    return 0;
+                }
+                cola[fin++] = destino;
+            }
+            d->trans[actual][col] = destino;
+        }
+    }
+    free(cola);
+    free(dest);
+    return 1;
+}
+
+void marcarFinales(DFA *d, const NFA *nfa){
+    d->nfinales = 0;
+    for(int i = 0; i < d->nestados; i++){
+        d->palabraDe[i] = -1;
+        for(int j = 0; j < d->tamanio[i]; j++){
+            int q = d->subconj[i][j];
+            if(nfa->palabraDe[q] != -1){
+                d->palabraDe[i] = nfa->palabraDe[q];
+                d->nfinales++;
+                break;
+            }
+        }
+    }
+}
+
+void nombreEstado(int indx, char *buf){
+    if(indx < 26){
+        buf[0] = (char)('A' + indx);
+        buf[1] = '\0';
+    } else {
+        buf[0] = (char)('A' + (indx / 26) - 1);
+        buf[1] = (char)('A' + (indx % 26));
+        buf[2] = '\0';
+    }
+}
+
+void probarCadena(const DFA *d, const Alfabeto *alf, const Palabras *p, const char *cad){
+    char nom[4], buf[256];
+    int e = d->inicial;
+
+    nombreEstado(e, nom);
+    textoConjunto(d->subconj[e], d->tamanio[e], buf, sizeof buf);
+    printf("Prueb con \"%s\": \n Inicio     ->%-3s %s \n", cad, nom, buf);
+
+    for(int i = 0; cad[i]; i++){
+        e = d->trans[e][columnaDe(alf, cad[i])];
+        nombreEstado(e, nom);
+        textoConjunto(d->subconj[e], d->tamanio[e], buf, sizeof buf);
+        printf(" '%c'       -> %-3s %-22s", cad[i], nom, buf);
+        printf("\n");
+    }
+}
+
 int main(void){
     Palabras pal;
     Alfabeto alf;
     NFA nfa;
+    DFA dfa;
 
     if(cargarPalabras(&pal, ARCHIVO_PALABRAS) == 0){
         printf("No hay palabras para buscar \n");
         return 1;
     }
-    imprimirPalabras(&pal);
-    ("\n");
 
     construirAlfabeto(&alf, &pal);
-    imprimirAlfabeto(&alf, stdout);
+    
 
     if(!construccionNFA(&nfa, &pal, &alf))
         return 1; 
 
-    FILE *f = fopen(ARCHIVO_NFA, "w");
-    if(f == NULL){
-        printf("No8 se pudo crear %s \n", ARCHIVO_NFA);
+    if(!construirDFA(&dfa, &nfa)){
         liberarNFA(&nfa);
         return 1;
     }
-    imprimirNFA(&nfa, &alf, &pal, f);
-    fclose(f);
+    marcarFinales(&dfa, &nfa);
+    
+    printf("Estados finales del DFA: \n");
+    for(int i = 0; i < dfa.nestados; i++)
+        if(dfa.palabraDe[i] != -1){
+            char nom[4], buf[256];
+            nombreEstado(i, nom);
+            textoConjunto(dfa.subconj[i], dfa.tamanio[i], buf, sizeof buf);
+            printf(" %-3s %-22s <- %s \n", nom, buf, pal.texto[dfa.palabraDe[i]]);
+        }
 
-    printf("NFA Construido \n");
-    printf("Tabla fguardada en %s\n\n", ARCHIVO_NFA);
+    probarCadena(&dfa, &alf, &pal, "armas");
+    probarCadena(&dfa, &alf, &pal, "odio");
 
-    printf("Transiciones de q0: \n");
-    for(int c = 0; c < nfa.ncolumnas; c++){
-        char buf[256];
-        textoConjunto(nfa.tabla[0].destinos[c], nfa.tabla[0].conteo[c], buf, sizeof buf);
-        if( c == alf.otro)
-            printf("otro -> %s \n", buf);
-        else
-            printf(" '%c' -> %s \n", alf.letras[c], buf);
-    }
-
+    liberarDFA(&dfa);
     liberarNFA(&nfa);
+
     return 0;
 }
