@@ -12,6 +12,8 @@
 #define MAX_DESTINOS (MAX_PALABRAS + 1)
 #define ARCHIVO_NFA "nfa.txt"
 
+#define ARCHIVO_CONVERSION "conversion.txt"
+
 static const char *PALABRAS_POR_DEFECTO[] = {
     "explosivo", "muerte", "masacre", "armas", "asesinar", "odio", "venganza", "ataque"
 };
@@ -57,6 +59,7 @@ typedef struct{
     int *tamanio;
     int *palabraDe;
     int nfinales;
+    char (*prefijo)[MAX_LARGO_PALABRA];
 }DFA;
 
 int normalizarPalabras(char *pal){
@@ -385,11 +388,13 @@ void liberarDFA(DFA *d){
     free(d->subconj);
     free(d->trans);
     free(d->tamanio);
+    free(d->prefijo);
     free(d->palabraDe);
     d->subconj = NULL;
     d->trans = NULL;
     d->tamanio = NULL;
     d->palabraDe = NULL;
+    d->prefijo = NULL;
 }
 
 int construirDFA(DFA *d, const NFA *nfa){
@@ -505,6 +510,190 @@ void probarCadena(const DFA *d, const Alfabeto *alf, const Palabras *p, const ch
     }
 }
 
+int etiquetarEstados(DFA *d, const NFA *nfa, const Palabras *p){
+    d->prefijo = calloc(d->maxEstados, sizeof *d->prefijo);
+    if(d->prefijo == NULL){
+        printf("Sin memoria para los prefijos \n");
+        return 0;
+    }
+
+    for(int i = 0; i < d->nestados; i++){
+        int mejorPalabra = -1, mejorProf = 0;
+
+        for(int j = 0; j < d->tamanio[i]; j++){
+            int q = d->subconj[i][j];
+            if(q == nfa->inicial)
+                continue;
+
+            for(int w = 0; w < p->n; w++){
+                int ini = nfa->inicioPalabra[w];
+                if(q >= ini &&q < ini + p->largo[w]){
+                    int prof = q - ini + 1;
+                    if(prof > mejorProf){
+                        mejorProf = prof;
+                        mejorPalabra = w;
+                    }
+                    break;
+                }
+            }
+        }
+        if(mejorPalabra != -1)
+            memcpy(d->prefijo[i], p->texto[mejorPalabra], mejorProf);
+        d->prefijo[i][mejorProf] = '\0';
+    }
+    return 1;
+}
+
+void nombreColumna(const Alfabeto *alf, int col, char *buf){
+    if(col == alf->otro)
+        strcpy(buf, "otro");
+    else{
+        buf[0] = alf->letras[col];
+        buf[1] = '\0';
+    }
+}
+
+void imprimirProceso(FILE *f, const DFA *d, const Alfabeto *alf){
+    char nom[4], nomDest[4], col[8], conj[256];
+    int siguienteNuevo = 1;
+
+    fprintf(f, "Inicio: A = {q0} \n\n");
+
+    for(int i = 0; i < d->nestados; i++){
+        nombreEstado(i, nom);
+        textoConjunto(d->subconj[i], d->tamanio[i], conj, sizeof conj);
+        fprintf(f, "Procesando %s = %s \"%s\" \n", nom, conj, d->prefijo[i]);
+
+        char existentes[512] = "";
+        char resto[256] = "";
+        int pe = 0, pr = 0;
+
+        for(int c = 0; c < d->ncolumnas; c++){
+            int dst = d->trans[i][c];
+            nombreColumna(alf, c, col);
+
+            if(dst < 0)
+                continue;
+
+            nombreEstado(dst, nomDest);
+
+            if(dst == siguienteNuevo){
+                textoConjunto(d->subconj[dst], d->tamanio[dst], conj, sizeof conj);
+                fprintf(f, "    %-4s -> %-26s = %-3s \"%s\" \n", col, conj, nomDest, d->prefijo[dst]);
+                siguienteNuevo++;
+            }
+            else if(dst == d->inicial){
+                pr += snprintf(resto + pr, sizeof resto - pr, pr ? ", %s" : "%s", col);
+            } else {
+                pe += snprintf(existentes + pe, sizeof existentes - pe, pe ? ", %s -> %s" : "%s -> %s", col, nomDest);
+            }
+        }
+        if(pe > 0)
+            fprintf(f, "    %s \n", existentes);
+        if(pr > 0)
+            fprintf(f, "    resto (%s) -> A \n", resto);
+        fprintf(f, "\n");
+    }
+}
+
+void imprimirSubconjuntos(FILE *f, const DFA *d){
+    char nom[4], conj[256];
+    for(int i = 0; i < d->nestados; i++){
+        nombreEstado(i, nom);
+        textoConjunto(d->subconj[i], d->tamanio[i], conj, sizeof conj);
+        fprintf(f, "    %-3s = %-28s \"%s\"%s \n", nom, conj, d->prefijo[i], d->palabraDe[i] != -1 ? "  *" : " ");
+    }
+}
+
+void imprimirTablaDFA(FILE *f, const DFA *d, const Alfabeto *alf, const Palabras *p){
+    char nom[4], col[256];
+
+    fprintf(f, "%-5s", "");
+    for(int c = 0; c < d->ncolumnas; c++){
+        nombreColumna(alf, c, col);
+        fprintf(f, "  %-3s", col);;
+    }
+    fprintf(f, "    prefijo \n");
+
+    for(int i = 0; i < d->nestados; i++){
+        char marca = ' ';
+        if(i == d->inicial)
+            marca = '>';
+        else if(d->palabraDe[i] != -1)
+            marca = '*';
+
+        nombreEstado(i, nom);
+        fprintf(f, "%c%-4s", marca, nom);
+
+        for(int c = 0; c < d->ncolumnas; c++){
+            if(d->trans[i][c] < 0)
+                fprintf(f, " %-3s", "-");
+            else{
+                nombreEstado(d->trans[i][c], nom);
+                fprintf(f, " %-3s", nom);
+            }
+        }
+        
+        fprintf(f, " \"%s\"", d->prefijo[i]);
+        if(d->palabraDe[i] != -1)
+            fprintf(f, "    <- %s", p->texto[d->palabraDe[i]]);
+        fprintf(f, "\n");
+    }
+    fprintf(f, "\n Estado inicial * estado final \n");
+}
+
+void imprimirFinalesDFA(FILE *f, const DFA *d, const NFA *nfa, const Palabras *p){
+    char nom[4], conj[256];
+
+    for(int i = 0; i < d->nestados; i++)
+        if(d->palabraDe[i] != -1){
+            nombreEstado(i, nom);
+            textoConjunto(d->subconj[i], d->tamanio[i], conj, sizeof conj);
+            fprintf(f, "    %-3s %-26s \"%s\"  <- %s \n", nom, conj, d->prefijo[i], p->texto[d->palabraDe[i]]);
+        }
+
+    fprintf(f, "\n");
+}
+
+void tituloSeccion(FILE *f, int num, const char *titulo){
+    fprintf(f, " %d. %s \n", num, titulo);
+}
+
+int guardarConversion(const char *nombre, const Palabras *p, const Alfabeto *alf, const NFA *nfa, const DFA *d){
+    FILE *f = fopen(nombre, "w");
+    if(f == NULL){
+        printf("No se pudo crear %s", nombre);
+        return 0;
+    }
+
+    fprintf(f, "Conversion NFA -> DFA \n");
+
+    tituloSeccion(f, 1, "Palabras Reservadas");
+    for(int i = 0; i < p->n; i++)
+        fprintf(f, " %2d) %-12s (%d letras) \n", i + 1, p->texto[i], p->largo[i]);
+
+    tituloSeccion(f, 2, "Alfabeto");
+    imprimirAlfabeto(alf, f);
+
+    tituloSeccion(f, 3, "NFA");
+    imprimirNFA(nfa, alf, p, f);
+
+    tituloSeccion(f, 4, "Proceso de conversion");
+    imprimirProceso(f, d, alf);
+
+    tituloSeccion(f, 5, "Subconjuntos");
+    imprimirSubconjuntos(f, d);
+
+    tituloSeccion(f, 6, "Taba de Transiociones del DFA ");
+    imprimirTablaDFA(f, d, alf, p);
+
+    tituloSeccion(f, 7, "Edos finales");
+    imprimirFinalesDFA(f, d, nfa, p);
+
+    fclose(f);
+    return 1;
+}
+
 int main(void){
     Palabras pal;
     Alfabeto alf;
@@ -528,17 +717,14 @@ int main(void){
     }
     marcarFinales(&dfa, &nfa);
     
-    printf("Estados finales del DFA: \n");
-    for(int i = 0; i < dfa.nestados; i++)
-        if(dfa.palabraDe[i] != -1){
-            char nom[4], buf[256];
-            nombreEstado(i, nom);
-            textoConjunto(dfa.subconj[i], dfa.tamanio[i], buf, sizeof buf);
-            printf(" %-3s %-22s <- %s \n", nom, buf, pal.texto[dfa.palabraDe[i]]);
-        }
+    if(!etiquetarEstados(&dfa, &nfa, &pal) || !guardarConversion(ARCHIVO_CONVERSION, &pal, &alf, &nfa, &dfa)){
+        liberarDFA(&dfa);
+        liberarNFA(&nfa);
+        return 1;
+    }
 
-    probarCadena(&dfa, &alf, &pal, "armas");
-    probarCadena(&dfa, &alf, &pal, "odio");
+    printf("NFA: %d estados -> DFA: %d estados, %d finales \n", nfa.nestados, dfa.nestados, dfa.nfinales);
+    printf("Conversion guardada en %s \n", ARCHIVO_CONVERSION);
 
     liberarDFA(&dfa);
     liberarNFA(&nfa);
