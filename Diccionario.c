@@ -14,6 +14,8 @@
 
 #define ARCHIVO_CONVERSION "conversion.txt"
 
+#define MAX_NOMBRE_ARCHIVO 260
+
 static const char *PALABRAS_POR_DEFECTO[] = {
     "explosivo", "muerte", "masacre", "armas", "asesinar", "odio", "venganza", "ataque"
 };
@@ -61,6 +63,12 @@ typedef struct{
     int nfinales;
     char (*prefijo)[MAX_LARGO_PALABRA];
 }DFA;
+
+typedef enum{
+    ARCH_SALIR = 0,
+    ARCH_TXT = 1,
+    ARCH_HTML = 2
+}TipoArchivo;
 
 int normalizarPalabras(char *pal){
     if(pal[0] == '\0')
@@ -694,6 +702,78 @@ int guardarConversion(const char *nombre, const Palabras *p, const Alfabeto *alf
     return 1;
 }
 
+void limpiarBuffer(void){
+    int c; 
+    while((c = getchar()) != '\n' && c != EOF);
+}
+
+int leerLinea(char *buf, int tam){
+    if(fgets(buf, tam, stdin) == NULL)
+        return 0;
+
+    char *salto = strchr(buf, '\n');
+    if(salto != NULL)
+        *salto = '\0';
+    else
+        limpiarBuffer();
+
+    int n = (int) strlen(buf);
+    if(n > 0 && buf[n - 1] == '\r')
+        buf[n - 1] = '\0';
+    return 1;
+}
+
+void limpiarNombre(char *nombre){
+    int ini = 0, fin = (int) strlen(nombre);
+
+    while(ini < fin && (nombre[ini] == ' ' || nombre[ini] == '\t'))
+        ini++;
+    while(fin > ini && (nombre[fin - 1] == ' ' || nombre[fin - 1] == '\t'))
+        fin--;
+
+    if(fin - ini >= 2 && nombre[ini] == '"' && nombre[fin - 1] == '"'){
+        ini++;
+        fin--;
+    }
+    memmove(nombre, nombre + ini, fin - ini);
+    nombre[fin - ini] = '\0';
+}
+
+TipoArchivo menuArchivos(char *nombre, int tam){
+    char linea[64];
+
+    while(1){
+        printf("Elige el tipo de archivo: \n");
+        printf("1.) Archivo txt \n");
+        printf("2.) Archivo html \n");
+        printf("0.) Salir \n");
+        printf("Opcion: \n");
+
+        if(!leerLinea(linea, sizeof linea))
+            return ARCH_SALIR;
+
+        int opcion;
+        int sobra;
+        if(sscanf(linea, "%d %c", &opcion, &sobra) != 1 || opcion < ARCH_SALIR || opcion > ARCH_HTML){
+            printf("Opcion invalida \n");
+            continue;
+        }
+        if(opcion == ARCH_SALIR)
+            return ARCH_SALIR;
+
+        printf("Nombre del archivo %s: ", opcion == ARCH_TXT ? ".txt" : ".html");
+        if(!leerLinea(nombre, tam))
+            return ARCH_SALIR;
+        limpiarNombre(nombre);
+
+        if(nombre[0] == '\0'){
+            printf("No hay ningun nombre \n");
+            continue;
+        }
+        return (TipoArchivo) opcion;
+    }
+}
+
 int main(void){
     Palabras pal;
     Alfabeto alf;
@@ -726,7 +806,14 @@ int main(void){
     printf("NFA: %d estados -> DFA: %d estados, %d finales \n", nfa.nestados, dfa.nestados, dfa.nfinales);
     printf("Conversion guardada en %s \n", ARCHIVO_CONVERSION);
 
-    liberarDFA(&dfa);
+
+    char nombre[MAX_NOMBRE_ARCHIVO];
+    TipoArchivo tipo;
+
+    while((tipo = menuArchivos(nombre, sizeof nombre)) != ARCH_SALIR){
+        printf("Seleccion: %s (%s)", nombre, tipo == ARCH_TXT ? "texto, se lee todo" : "html, se ignoran etiquetas");
+    }
+
     liberarNFA(&nfa);
 
     return 0;
