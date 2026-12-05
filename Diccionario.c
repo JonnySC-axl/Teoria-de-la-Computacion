@@ -2,6 +2,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <stdlib.h>
+#include <time.h>
 
 #define MAX_PALABRAS 16
 #define MAX_LARGO_PALABRA 32
@@ -15,6 +16,9 @@
 #define ARCHIVO_CONVERSION "conversion.txt"
 
 #define MAX_NOMBRE_ARCHIVO 260
+
+#define CAPACIDAD_INICIAL 64
+#define MAX_NOMBRE_SALIDA (MAX_NOMBRE_ARCHIVO + 32)
 
 static const char *PALABRAS_POR_DEFECTO[] = {
     "explosivo", "muerte", "masacre", "armas", "asesinar", "odio", "venganza", "ataque"
@@ -69,6 +73,45 @@ typedef enum{
     ARCH_TXT = 1,
     ARCH_HTML = 2
 }TipoArchivo;
+
+typedef struct{
+    char *datos;
+    long largo;
+    long lineas;
+    char nombre[MAX_NOMBRE_ARCHIVO];
+    TipoArchivo tipo;
+}Texto;
+
+typedef struct{
+    int palabra;
+    long linea;
+    long columna;
+}Ocurrencia;
+
+typedef struct{
+    const Texto *texto;
+
+    long indice;
+    long linea;
+    long columna;
+
+    int estado;
+    int estadoAnterior;
+
+    int modoHTML;
+    int dentroEtiqueta;
+
+    int npalabras;
+    long contador[MAX_PALABRAS];
+    Ocurrencia *ocurrencias;
+    long nocurrencias;
+    long capacidad;
+
+    FILE *historia;
+    char nombreHistoria[MAX_NOMBRE_SALIDA];
+
+    int terminado;
+}Recorrido;
 
 int normalizarPalabras(char *pal){
     if(pal[0] == '\0')
@@ -774,11 +817,254 @@ TipoArchivo menuArchivos(char *nombre, int tam){
     }
 }
 
+int quitarBOM(Texto *t){
+    unsigned char *b = (unsigned char *) t->datos;
+    
+    if(t->largo >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF){
+        memmove(t->datos, t->datos + 3, t->largo - 3 + 1);
+        t->largo -= 3;
+        return 1;
+    } 
+    return 0;
+}
+
+long contarLineas(const Texto *t){
+    long n = 0;
+    for(int i = 0; i < t->largo; i++)
+        if(t->datos[i] == '\n')
+            n++;
+    if(t->largo > 0 && t->datos[t->largo - 1] != '\n')
+        n++;
+    return n;
+}
+
+void liberarTexto(Texto *t){
+    free(t->datos);
+    t->datos = NULL;
+    t->largo = 0;
+    t->lineas = 0;
+}
+
+int cargarTexto(Texto *t, const char *nombre, TipoArchivo tipo){
+    memset(t, 0, sizeof *t);
+    snprintf(t->nombre, sizeof t->nombre, "%s", nombre);
+    t->tipo = tipo;
+
+    FILE *f = fopen(nombre, "rb");
+    if(f == NULL){
+        printf("No se pudo abrir %s \n", nombre);
+        return 0;
+    }
+
+    if(fseek(f, 0, SEEK_END) != 0){
+        printf("No se pudo leer el tamanio de %s \n", nombre);
+        fclose(f);
+        return 0;
+    }
+    long largo = ftell(f);
+    rewind(f);
+
+    if(largo < 0){
+        printf("no se pudo leer el tamanio de %s \n", nombre);
+        fclose(f);
+        return 0;
+    }
+    if(largo == 0){
+        printf("%s esta vacio \n", nombre);
+        fclose(f);
+        return 0;
+    }
+
+    t->datos = malloc(largo + 1);
+    if(t->datos == NULL){
+        printf("Sin memoria para cargar %s (%ld bytes) \n", nombre, largo);
+        fclose(f);
+        return 0;
+    }
+
+    size_t leidos = fread(t->datos, 1, (size_t) largo, f);
+    fclose(f);
+
+    if(leidos != (size_t) largo){
+        printf("Error al leer %s \n", nombre);
+        liberarTexto(t);
+        return 0;
+    }
+
+    t->datos[largo] = '\0';
+    t->largo = largo;
+
+    if(quitarBOM(t))
+        printf("Se quito el BOM de UTF-8 al inicio del archivo \n");
+
+    if(t->largo == 0){
+        printf("%s Solo contiene el BOM, no hay texto \n", nombre);
+        return 0;
+    }
+
+    t->lineas = contarLineas(t);
+    return 1;
+}
+
+void nombreSalida(const char *prefijo, const char *archivo, char *buf, int tam){
+    const char *base = archivo;
+    for(const char *c = archivo; *c; c++)
+        if(*c == '\\' || *c == '/')
+            base = c + 1;
+            
+    char limpio[MAX_NOMBRE_ARCHIVO];
+    snprintf(limpio, sizeof limpio, "%s", base);
+    char *punto = strrchr(limpio, '.');
+    if(punto != NULL)
+        *punto = '_';
+
+    snprintf(buf, tam, "%s%s.txt", prefijo, limpio);
+}
+
+void liberarRecorrido(Recorrido *r){
+    if(r->historia != NULL){
+        fclose(r->historia);
+        r->historia = NULL;
+    }
+
+    free(r->ocurrencias);
+    r->ocurrencias = NULL;
+    r->nocurrencias = 0;
+    r->capacidad = 0;
+    r->texto = NULL;
+}
+
+void encabezadoHistoria(const Recorrido *r, const DFA *d){
+    char fecha[32], nom[4];
+    time_t ahora = time(NULL);
+    strftime(fecha, sizeof fecha, "%d/%m/%Y %H:%M", localtime(&ahora));
+    nombreEstado(d->inicial, nom);
+
+    FILE *f = r->historia;
+    fprintf(f, "Historia del automata \n");
+    fprintf(f, "Archivo %s (%s) \n", r->texto->nombre, r->modoHTML ? "html, se ignoran las etiquetas" : "texto");
+    fprintf(f, "Tamano: %ld bytes, %ld lineas \n", r->texto->largo, r->texto->lineas);
+    fprintf(f, "Fecha: %s \n", fecha);
+    fprintf(f, "DFA: %d estados, estado inicial %s \n\n", d->nestados, nom);
+    fprintf(f, "Formato: linea  columna  caracter  estado anterior -> estado nuevo  [evento] \n");
+}
+
+int iniciarRecorrido(Recorrido *r, const Texto *t, const DFA *d, int npalabras){
+    memset(r, 0, sizeof *r);
+
+    r->texto = t;
+
+    r->indice = 0;
+    r->linea = 1;
+    r->columna = 1;
+
+    r->estado = d->inicial;
+    r->estadoAnterior = d->inicial;
+
+    r->modoHTML = (t->tipo == ARCH_HTML);
+    r->dentroEtiqueta = 0;
+
+    r->npalabras = npalabras;
+
+    r->ocurrencias = malloc(CAPACIDAD_INICIAL * sizeof *r->ocurrencias);
+    if(r->ocurrencias == NULL){
+        printf("Sin memoria para la lista de ocurrencias \n");
+        return 0;
+    }
+    r->capacidad = CAPACIDAD_INICIAL;
+
+    nombreSalida("historia_", t->nombre, r->nombreHistoria, sizeof r->nombreHistoria);
+    r->historia = fopen(r->nombreHistoria, "w");
+    if(r->historia == NULL){
+        printf("No se pudo crear %s \n", r->nombreHistoria);
+        liberarRecorrido(r);
+        return 0;
+    }
+    encabezadoHistoria(r, d);
+    return 1;
+}
+
+int registrarOcurrencia(Recorrido *r, int palabra, long linea, long columna){
+    if(r->nocurrencias == r->capacidad){
+        long nuevaCapacidad = r->capacidad * 2;
+
+        Ocurrencia *tmp = realloc(r->ocurrencias, nuevaCapacidad * sizeof *tmp);
+        if(tmp == NULL){
+            printf("Sin memoria para mas ocurrencias \n");
+            return 0;
+        }
+        r->ocurrencias = tmp;
+        r->capacidad = nuevaCapacidad;
+    }
+
+    Ocurrencia *o = &r->ocurrencias[r->nocurrencias++];
+    o->palabra = palabra;
+    o->linea = linea;
+    o->columna = columna;
+
+    r->contador[palabra]++;
+    return 1;
+}
+
+void probarOcurrencia(Recorrido*r, const Palabras *p){
+    const int N = 200;
+    long capacidadAntes = r->capacidad;
+
+    printf("\nPrueba del paso 10: registrando %d ocurrencias falsas \n", N);
+    printf("  capacidad inicial: %ld \n", r->capacidad);
+
+    for(int i = 0; i < N; i++){
+        /* Datos falsos pero predecibles para poder revisarlos despues */
+        int palabra = i % p->n;
+        long linea = i / 10 + 1;
+        long columna = (i % 10) * 5 + 1;
+
+        if(!registrarOcurrencia(r, palabra, linea, columna)){
+            printf("  fallo en la ocurrencia %d \n", i);
+            return;
+        }
+        if(r->capacidad != capacidadAntes){
+            printf("  crecio de %ld a %ld al registrar la ocurrencia %d \n",
+                capacidadAntes, r->capacidad, i);
+            capacidadAntes = r->capacidad;
+        }
+    }
+
+    /* La suma de los contadores debe ser igual al total */
+    long suma = 0;
+    for(int k = 0; k < p->n; k++)
+        suma += r->contador[k];
+
+    printf("  ocurrencias: %ld, suma de contadores: %ld, capacidad final: %ld \n",
+        r->nocurrencias, suma, r->capacidad);
+
+    /* Revisa algunas: la 64 es la primera despues del primer crecimiento */
+    int revisar[] = { 0, 63, 64, 128, 199 };
+    int errores = 0;
+    for(int k = 0; k < 5; k++){
+        int i = revisar[k];
+        Ocurrencia *o = &r->ocurrencias[i];
+        int ok = o->palabra == i % p->n &&
+                o->linea == i / 10 + 1 &&
+                o->columna == (i % 10) * 5 + 1;
+        printf("  #%-3d %-10s linea %3ld, col %3ld  %s \n", i, p->texto[o->palabra],
+            o->linea, o->columna, ok ? "ok" : "ERROR");
+        if(!ok)
+            errores++;
+    }
+    printf("  %s \n", (errores == 0 && suma == N) ? "Prueba correcta" : "Prueba con errores");
+}
+
 int main(void){
     Palabras pal;
     Alfabeto alf;
     NFA nfa;
     DFA dfa;
+
+    char nombre[MAX_NOMBRE_ARCHIVO];
+    TipoArchivo tipo;
+    Texto texto;
+    Recorrido rec;
 
     if(cargarPalabras(&pal, ARCHIVO_PALABRAS) == 0){
         printf("No hay palabras para buscar \n");
@@ -806,12 +1092,23 @@ int main(void){
     printf("NFA: %d estados -> DFA: %d estados, %d finales \n", nfa.nestados, dfa.nestados, dfa.nfinales);
     printf("Conversion guardada en %s \n", ARCHIVO_CONVERSION);
 
-
-    char nombre[MAX_NOMBRE_ARCHIVO];
-    TipoArchivo tipo;
-
     while((tipo = menuArchivos(nombre, sizeof nombre)) != ARCH_SALIR){
-        printf("Seleccion: %s (%s)", nombre, tipo == ARCH_TXT ? "texto, se lee todo" : "html, se ignoran etiquetas");
+        if(!cargarTexto(&texto, nombre, tipo))
+            continue;
+
+    printf("Archivo cargado: %s (%s) \n", texto.nombre, texto.tipo ==ARCH_TXT ? "texto" : "html");
+    printf(" %ld bytes, %ld lineas \n", texto.largo, texto.lineas);
+
+    if(!iniciarRecorrido(&rec, &texto, &dfa, pal.n)){
+        liberarTexto(&texto);
+        continue;
+        }
+        printf("    Historia: %s \n", rec.nombreHistoria);
+
+        probarOcurrencia(&rec, &pal);
+
+        liberarRecorrido(&rec);
+        liberarTexto(&texto);
     }
 
     liberarNFA(&nfa);
