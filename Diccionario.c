@@ -1145,17 +1145,6 @@ void cerrarHistoria(Recorrido *r){
     fprintf(r->historia, "Fin %ld caracteres (%ld), %ld palabras encntradas \n", r->caracteres, r->texto->largo, r->nocurrencias);
 }
 
-void mostrarResultadosConsola(const Recorrido *r, const Palabras *p){
-    printf("  Recorrido: %ld caracteres, %ld palabras encontradas \n", r->caracteres, r->nocurrencias);
-
-    for(int k = 0; k < p->n; k++)
-        printf("    %-10s %ld \n", p->texto[k], r->contador[k]);
-
-    for(long i = 0; i < r->nocurrencias; i++){
-        const Ocurrencia *o = &r->ocurrencias[i];
-        printf("    %3ld) %-10s linea %ld, columna %ld \n", i + 1, p->texto[o->palabra], o->linea, o->columna);
-    }
-}
 
 int pasoDFA(Recorrido *r, const DFA *d, const Alfabeto *alf, const Palabras *p){
     const Texto *t = r->texto;
@@ -1241,23 +1230,49 @@ int textoCaracter(const Caracter *c, char *buf, int tam){
     return 3;
 }
 
-void recorrerConsola(Recorrido *r, const DFA *d, const Alfabeto *alf, const Palabras *p){
-    while(pasoDFA(r, d, alf, p))
-        ;
-    fprintf(r->historia, "Fin: %ld caracteres (%ld bytes), %ld palabras encontradas \n",
-            r->caracteres, r->texto->largo, r->nocurrencias);
+void imprimirResumen(const Recorrido *r, const Palabras *p, FILE *f){
+    char fecha[32];
+    time_t ahora = time(NULL);
+    strftime(fecha, sizeof fecha, "%d/%m/%Y %H:%M", localtime(&ahora));
+    
+    fprintf(f, "Resultados \n");
+    fprintf(f, "Archivo:    %s (%s) \n", r->texto->nombre, r->modoHTML ? "html, sin etiquetas" : "texto");
+    fprintf(f, "Fecha:  %s \n", fecha);
 
-    printf("  Recorrido: %ld caracteres, %ld palabras encontradas \n",
-        r->caracteres, r->nocurrencias);
+    fprintf(f, "Caracteres: %ld \n", r->caracteres);
+    fprintf(f, "Lineas: %ld \n", r->texto->lineas);
+    fprintf(f, "Palabras encontradas: %ld \n", r->nocurrencias);
+    fprintf(f, "Conteo por palabra \n");
 
     for(int k = 0; k < p->n; k++)
-        printf("    %-10s %ld \n", p->texto[k], r->contador[k]);
+        fprintf(f, "    %-10s %3ld \n", p->texto[k], r->contador[k]);
+
+    fprintf(f, "\n Posiciones \n");
+    if(r->nocurrencias == 0)
+        fprintf(f, "No se encontro ninguna palabra reservada \n");
 
     for(long i = 0; i < r->nocurrencias; i++){
-        Ocurrencia *o = &r->ocurrencias[i];
-        printf("    %3ld) %-10s linea %ld, columna %ld \n", i + 1,
-            p->texto[o->palabra], o->linea, o->columna);
+        const Ocurrencia *o = &r->ocurrencias[i];
+        fprintf(f, "    %3ld) %-10s (%ld, %ld) \n", i + 1, p->texto[o->palabra], o->linea, o->columna);
     }
+
+    fprintf(f, "\n Historia completa en: %s \n", r->nombreHistoria);
+}
+
+int guardarResultados(const Recorrido *r, const Palabras *p){
+    char nombre[MAX_NOMBRE_SALIDA];
+    nombreSalida("Resultados_", r->texto->nombre, nombre, sizeof nombre);
+
+    FILE *f =fopen(nombre, "w");
+    if(f== NULL){
+        printf("No se pudo crear %s", nombre);
+        return 0;
+    }
+    imprimirResumen(r, p, f);
+
+    fclose(f);
+    printf("Resultados guardados en: %s", nombre);
+    return 1;
 }
 
 void calcularPadres(Vista *v, const DFA *d){
@@ -1763,7 +1778,8 @@ int main(void){
         cicloGrafico(&vista, &dfa, &alf, &pal, &rec);
 
         cerrarHistoria(&rec);
-        mostrarResultadosConsola(&rec, &pal);
+        imprimirResumen(&rec, &pal, stdout);
+        guardarResultados(&rec, &pal);
 
         liberarRecorrido(&rec);
         liberarTexto(&texto);
