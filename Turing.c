@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h> 
+#include <string.h> 
 
 #define MAX_LEN 100000
 #define MAZ_ANIM 20
@@ -21,6 +22,15 @@ typedef struct{
     char escribe;
     char mov;
 }Trans;
+
+typedef struct{
+    char *cinta;
+    size_t tam;
+    size_t largo;
+    size_t cabeza;
+    size_t estado;
+    unsigned long long pasos;
+}Maquina;
 
 size_t cestados;
 size_t csimbolos;
@@ -208,9 +218,120 @@ void imprimirTabla(void){
     printf("Transiciones definidas: %zu de %zu celdas \n", ntrans, cestados * csimbolos);
 }
 
+int iniciarMaquina(Maquina *m, const char *cadena, size_t largo){
+    m->tam = largo + 2;
+    m->cinta = malloc(m->tam);
+
+    if(!m->cinta){
+        fprintf(stderr, "Error al reservar memoria para la cinta \n");
+        return 0;
+    }
+
+    memcpy(m->cinta, cadena, largo);
+    for(size_t i = largo; i < m->tam; i++)
+        m->cinta[i] = blanco;
+
+    m->largo = largo;
+    m->cabeza = 0;
+    m->estado = inicial;
+    m->pasos = 0;
+    return 1;
+}
+
+void liberarMaquina(Maquina *m){
+    free(m->cinta);
+    m->cinta = NULL;
+    m->tam = 0;
+}
+
+void imprimirMaquina(const Maquina *m){
+    for(size_t i = 0; i < m->tam; i++)
+        printf("[%c]", m->cinta[i]);
+    printf("\n");
+    for(size_t i = 0; i < m->cabeza; i++)
+        printf("   ");
+    printf(" ^\n");
+    printf("Estado: q%zu   Cabeza: %zu   Pasos: %llu\n", m->estado, m->cabeza, m->pasos);
+}
+
+Resultado paso(Maquina *m){
+    if(esFinal(m->estado))
+        return ACEPTA;
+
+    size_t s = indiceSimbolo(m->cinta[m->cabeza]);
+    if(s == NO_SIMBOLOS)
+        return RECHAZA;
+
+    Trans t = tabla[m->estado][s];
+    if(!t.existe)   
+        return RECHAZA;
+
+    if(t.mov == 'L' && m->cabeza == 0)
+        return RECHAZA;
+
+    m->cinta[m->cabeza] = t.escribe;
+    m->estado = t.sig;
+
+    if(t.mov == 'L'){
+        m->cabeza--;
+    }else {
+        m->cabeza++;
+
+        if(m->cabeza == m->tam){
+            size_t nuevo = m->tam * 2;
+            char *c = realloc(m->cinta, nuevo);
+            if(!c){
+                fprintf(stderr, "Error al cargar la cinta \n");
+                return RECHAZA;
+            }
+            for(size_t i = m->tam; i < nuevo; i++)
+                c[i] = blanco;
+            m->cinta = c;
+            m->tam = nuevo;
+        }
+    }
+
+    m->pasos++;
+    return CONTINUA;
+}
+
+void escribirDI(FILE *f, const Maquina *m){
+    size_t fin = m->tam;
+    while(fin > m->cabeza + 1 && m->cinta[fin - 1] == blanco)
+        fin--;
+
+    fwrite(m->cinta, 1, m->cabeza, f);
+    if(m->cabeza > 0)
+        fputc(' ', f);
+    fprintf(f, "q%zu ", m->estado);
+    fwrite(m->cinta + m->cabeza, 1, fin - m->cabeza, f);
+    fputc('\n', f);
+}
+
+Resultado ejecutar(Maquina *m, FILE *f){
+    Resultado r;
+
+    if(f){
+        fprintf(f, "%6llu ", m->pasos);
+        escribirDI(f, m);
+    }
+
+    while((r = paso(m)) == CONTINUA){
+        if(f){
+            fprintf(f, "%6llu ", m->pasos);
+            escribirDI(f, m);
+        }
+    }
+    return r;
+}
+
+unsigned long long pasosTeoricos(unsigned long long n){
+    return 2 * n * n + 2 * n + 1;
+}
+
 int main(int argc, char *argv[]){
     if(argc > 2){
-        fprintf(stderr, "Uso: %s [tabla.txt], argv[0]");
+        fprintf(stderr, "Uso: %s [tabla.txt]", argv[0]);
         return 1;
     }
 
@@ -220,6 +341,29 @@ int main(int argc, char *argv[]){
         inicializarTabla();
 
     imprimirTabla();
+
+    Maquina m;
+    printf("\nTraza de \"0011\":\n");
+    if(!iniciarMaquina(&m, "0011", 4))
+        return 1;
+    Resultado r = ejecutar(&m, stdout);          
+    printf("%s en %llu pasos (esperado: %llu)\n", r == ACEPTA ? "ACEPTADA" : "RECHAZADA", m.pasos, pasosTeoricos(2));
+    liberarMaquina(&m);
+
+    const char *pruebas[] = { "01", "000111", "0000011111", "", "0", "1", "10", "001", "011", "0101", "0110" };
+    size_t npruebas = sizeof pruebas / sizeof pruebas[0];   
+    printf("\n %-12s %-10s %s\n", "Cadena", "Resultado", "Pasos");
+    for(size_t i = 0; i < npruebas; i++){
+        size_t largo = strlen(pruebas[i]);
+        if(!iniciarMaquina(&m, pruebas[i], largo))
+            return 1;
+        r = ejecutar(&m, NULL);                  
+        printf(" %-12s %-10s %llu", largo ? pruebas[i] : "(vacia)", r == ACEPTA ? "ACEPTADA" : "RECHAZADA", m.pasos);
+        if(r == ACEPTA)                          
+            printf("  (esperado: %llu)", pasosTeoricos(largo / 2));
+        printf("\n");
+        liberarMaquina(&m);
+    }
 
     return 0;
 }
