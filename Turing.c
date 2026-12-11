@@ -1,12 +1,16 @@
 #include <stdio.h>
 #include <stdlib.h> 
 #include <string.h> 
+#include <time.h>
 
 #define MAX_LEN 100000
 #define MAZ_ANIM 20
 #define MAX_ESTADOS 16
 #define MAX_SIMBOLOS 16
 #define NO_SIMBOLOS ((size_t) - 1)
+
+#define ARCHIVO_SALIDA "salida.txt"
+#define LIMITE_BYTES 100000000ULL
 
 enum{ Q0, Q1, Q2, Q3, Q4 };
 
@@ -295,10 +299,15 @@ Resultado paso(Maquina *m){
     return CONTINUA;
 }
 
-void escribirDI(FILE *f, const Maquina *m){
+size_t finDI(const Maquina *m){
     size_t fin = m->tam;
     while(fin > m->cabeza + 1 && m->cinta[fin - 1] == blanco)
         fin--;
+    return fin;
+}
+
+void escribirDI(FILE *f, const Maquina *m){
+    size_t fin = finDI(m);
 
     fwrite(m->cinta, 1, m->cabeza, f);
     if(m->cabeza > 0)
@@ -306,6 +315,19 @@ void escribirDI(FILE *f, const Maquina *m){
     fprintf(f, "q%zu ", m->estado);
     fwrite(m->cinta + m->cabeza, 1, fin - m->cabeza, f);
     fputc('\n', f);
+}
+
+unsigned digitos(unsigned long long x){
+    unsigned d = 1;
+    while(x >= 10){
+        x /= 10;
+        d++;
+    }
+    return d;
+}
+
+unsigned long long longitudDI(const Maquina *m, unsigned ancho){
+    return ancho + finDI(m) + (m->cabeza > 0) + 2 + (m->estado < 10 ? 1 : digitos(m->estado)) + 1;
 }
 
 Resultado ejecutar(Maquina *m, FILE *f){
@@ -329,9 +351,252 @@ unsigned long long pasosTeoricos(unsigned long long n){
     return 2 * n * n + 2 * n + 1;
 }
 
+int validarCadena(const char *cad, size_t largo){
+    if(largo > MAX_LEN){
+        fprintf(stderr, "La cadena mie %zu, el maximo es %d \n", largo, MAX_LEN);
+        return 0;
+    }
+
+    for(size_t i = 0; i < largo; i++){
+        if(cad[i] != '0' &&cad[i] != '1'){
+            fprintf(stderr, "simbolo '%c' invalido en la posicion %zu, solo se aceptan 0 y 1 \n", cad[i], i + 1);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+char *leerCadenaUsuario(size_t *largo){
+    char *cad = malloc(MAX_LEN + 1);
+    if(!cad){
+        fprintf(stderr, "Error al reservar meoria para la cadena \n");
+        return NULL;
+    }
+
+    size_t n = 0;
+    int c, demasiado = 0;
+    while((c = getchar()) != '\n' && c != EOF){
+        if(c == '\r')
+            continue;
+        if(n < MAX_LEN)
+            cad[n++] = (char)c;
+        else 
+            demasiado = 1;
+    }
+    cad[n] = '\0';
+
+    if(demasiado){
+        fprintf(stderr, "La cadena pasa de %d caracteres \n", MAX_LEN);
+        free(cad);
+        return NULL;
+    }
+    *largo = n;
+    return cad;
+}
+
+size_t aleatorio(size_t max){
+    size_t r = ((size_t)rand() << 15) ^ (size_t)rand();
+    return r % max;
+}
+
+char *generarCadenas(int modo, size_t *largo){
+    size_t n;
+    if(modo == 1)
+        n = 1 + aleatorio(MAX_LEN);
+    else
+        n = 2 * (1 + aleatorio(MAX_LEN / 2));
+
+    char *cad = malloc(n + 1);
+    if(!cad){
+        fprintf(stderr, "Error al reservar memoria para la cadena \n");
+        return NULL;
+    }
+
+    for(size_t i = 0; i < n; i++){
+        if(modo == 1)  
+            cad[i] = (rand() % 2) ? '1' : '0';
+        else 
+            cad[i] = (i < n / 2) ? '0' : '1';
+    }
+    cad[n] = '\0';
+
+    *largo = n;
+    return cad;
+}
+
+int leerOpcion(void){
+    char buf[16];
+    if(!fgets(buf, sizeof buf, stdin))
+        return 0;
+    return atoi(buf);
+}
+
+void pruebasBasicas(void){
+    Maquina m;
+    printf("\nTraza de \"0011\":\n");
+    if(!iniciarMaquina(&m, "0011", 4))
+        return;
+    Resultado r = ejecutar(&m, stdout);
+    printf("%s en %llu pasos (esperado: %llu)\n", r == ACEPTA ? "ACEPTADA" : "RECHAZADA", m.pasos, pasosTeoricos(2));
+    liberarMaquina(&m);
+
+    const char *pruebas[] = { "01", "000111", "0000011111", "", "0", "1", "10", "001", "011", "0101", "0110" };
+    size_t npruebas = sizeof pruebas / sizeof pruebas[0];
+
+    printf("\n %-12s %-10s %s\n", "Cadena", "Resultado", "Pasos");
+    for(size_t i = 0; i < npruebas; i++){
+        size_t largo = strlen(pruebas[i]);
+        if(!iniciarMaquina(&m, pruebas[i], largo))
+            return;
+        r = ejecutar(&m, NULL);
+        printf(" %-12s %-10s %llu", largo ? pruebas[i] : "(vacia)", r == ACEPTA ? "ACEPTADA" : "RECHAZADA", m.pasos);
+        if(r == ACEPTA)
+            printf("  (esperado: %llu)", pasosTeoricos(largo / 2));
+        printf("\n");
+        liberarMaquina(&m);
+    }
+}
+
+void probarCadena(const char *cad, size_t largo){
+    printf("Longitud: %zu\n", largo);
+    if(largo <= 40)
+        printf("Cadena: %s\n", largo ? cad : "(vacia)");
+    else
+        printf("Cadena: %.20s...%s\n", cad, cad + largo - 20);
+
+    Maquina m;
+    if(!iniciarMaquina(&m, cad, largo))
+        return;
+
+    clock_t inicio = clock();
+    Resultado r = ejecutar(&m, largo <= 20 ? stdout : NULL);
+    double seg = (double)(clock() - inicio) / CLOCKS_PER_SEC;
+
+    printf("%s en %llu pasos (%.3f s)\n", r == ACEPTA ? "ACEPTADA" : "RECHAZADA", m.pasos, seg);
+    if(r == ACEPTA)
+        printf("Pasos esperados: %llu\n", pasosTeoricos(largo / 2));
+    liberarMaquina(&m);
+}
+
+Resultado simularArchivo(Maquina *m, FILE *f, unsigned long long *escritos, unsigned long long *totales, unsigned long long *cortePaso){
+    Resultado r;
+    int cortado = 0;
+    unsigned long long len;
+    unsigned ancho = 7;
+    unsigned long long umbral = 1000000ULL;
+
+    *escritos = 0;
+    *totales = 0;
+    *cortePaso = 0;
+
+    do{
+        if(m->pasos >= umbral){
+            ancho++;
+            umbral *= 10;
+        }
+        len = longitudDI(m, ancho);
+        *totales += len;
+
+
+        if(!cortado && *escritos + len <= LIMITE_BYTES){
+            fprintf(f, "%6llu", m->pasos);
+            escribirDI(f, m);
+            *escritos += len;
+        } else if(!cortado){
+            cortado = 1;
+            *cortePaso = m->pasos;
+        }
+    }while((r = paso(m)) == CONTINUA);
+
+    if(cortado){
+        fprintf(f, "DI omitidas de la %llu a la %llu por tamanio \n", *cortePaso, m->pasos - 1);
+        fprintf(f, "%6llu ", m->pasos);
+        escribirDI(f, m);
+    }
+    return r;
+}
+
+void imprimirBytes(FILE *f, unsigned long long b){
+    const char *u[] = { "B", "KB", "MB", "GB", "TB", "PB" };
+    double x = (double)b;
+    int i = 0;
+    while(x >= 1000.0 && i < 5){
+        x /= 1000.0;
+        i++;
+    }
+    fprintf(f, "%llu bytes (%2.f %s)", b, x, u[i]);
+}
+
+void guardarSalida(const char *cad, size_t largo){
+    FILE *f = fopen(ARCHIVO_SALIDA, "wb");
+    if(!f){
+        fprintf(stderr, "No se pudo crear %s\n", ARCHIVO_SALIDA);
+        return;
+    }
+    setvbuf(f, NULL, _IOFBF, 1 << 20); 
+
+    Maquina m;
+    if(!iniciarMaquina(&m, cad, largo)){
+        fclose(f);
+        return;
+    }
+
+    fprintf(f, "Maquina de Turing para L = { 0^n 1^n | n >= 1 }\n");
+    fprintf(f, "Longitud de la cadena: %zu\n", largo);
+    fprintf(f, "Cadena: ");
+    if(largo)
+        fwrite(cad, 1, largo, f);
+    else
+        fprintf(f, "(vacia)");
+    fprintf(f, "\n\nDescripciones instantaneas (paso  alfa q beta):\n");
+
+    unsigned long long escritos, totales, corte;
+    clock_t inicio = clock();
+    Resultado r = simularArchivo(&m, f, &escritos, &totales, &corte);
+    double seg = (double)(clock() - inicio) / CLOCKS_PER_SEC;
+
+    FILE *salidas[2] = { f, stdout };
+    for(int i = 0; i < 2; i++){
+        FILE *o = salidas[i];
+        fprintf(o, "\nResultado: %s\n", r == ACEPTA ? "ACEPTADA" : "RECHAZADA");
+        fprintf(o, "Pasos: %llu", m.pasos);
+        if(r == ACEPTA)
+            fprintf(o, " (esperado 2n^2+2n+1 = %llu)", pasosTeoricos(largo / 2));
+        fprintf(o, "\nTiempo: %.3f s\n", seg);
+        fprintf(o, "DI escritas: ");
+        imprimirBytes(o, escritos);
+        fprintf(o, "\nArchivo con todas las DI: ");
+        imprimirBytes(o, totales);
+        fprintf(o, "\n");
+        if(corte)
+            fprintf(o, "Se omitieron las DI de la %llu a la %llu (limite de %llu MB)\n", corte, m.pasos - 1, LIMITE_BYTES / 1000000ULL);
+    }
+    printf("Salida guardada en %s\n", ARCHIVO_SALIDA);
+
+    fclose(f);
+    liberarMaquina(&m);
+}
+
+void procesarCadenas(const char *cad, size_t largo){
+    printf("Longitud: %zu \n", largo);
+    if(largo <= 40)
+        printf("cadena %s \n", largo ? cad : "vacia");
+    else 
+        printf("Cadena %.20s...%s \n", cad, cad + largo - 20);
+
+    if(largo <= 20){
+        Maquina m;
+        if(!iniciarMaquina(&m, cad, largo))
+            return;
+        ejecutar(&m, stdout);
+        liberarMaquina(&m);
+    }
+    guardarSalida(cad, largo);
+}
+
 int main(int argc, char *argv[]){
     if(argc > 2){
-        fprintf(stderr, "Uso: %s [tabla.txt]", argv[0]);
+        fprintf(stderr, "Uso: %s [tabla.txt]\n", argv[0]);
         return 1;
     }
 
@@ -340,30 +605,39 @@ int main(int argc, char *argv[]){
     else
         inicializarTabla();
 
+    srand((unsigned)time(NULL));    
+
     imprimirTabla();
 
-    Maquina m;
-    printf("\nTraza de \"0011\":\n");
-    if(!iniciarMaquina(&m, "0011", 4))
-        return 1;
-    Resultado r = ejecutar(&m, stdout);          
-    printf("%s en %llu pasos (esperado: %llu)\n", r == ACEPTA ? "ACEPTADA" : "RECHAZADA", m.pasos, pasosTeoricos(2));
-    liberarMaquina(&m);
+    int opcion;
+    do{
+        printf("\n1) Escribir cadena\n2) Cadena aleatoria\n" "3) Cadena del lenguaje (0^n 1^n)\n4) Pruebas basicas\n0) Salir\n> ");
+        opcion = leerOpcion();
 
-    const char *pruebas[] = { "01", "000111", "0000011111", "", "0", "1", "10", "001", "011", "0101", "0110" };
-    size_t npruebas = sizeof pruebas / sizeof pruebas[0];   
-    printf("\n %-12s %-10s %s\n", "Cadena", "Resultado", "Pasos");
-    for(size_t i = 0; i < npruebas; i++){
-        size_t largo = strlen(pruebas[i]);
-        if(!iniciarMaquina(&m, pruebas[i], largo))
-            return 1;
-        r = ejecutar(&m, NULL);                  
-        printf(" %-12s %-10s %llu", largo ? pruebas[i] : "(vacia)", r == ACEPTA ? "ACEPTADA" : "RECHAZADA", m.pasos);
-        if(r == ACEPTA)                          
-            printf("  (esperado: %llu)", pasosTeoricos(largo / 2));
-        printf("\n");
-        liberarMaquina(&m);
-    }
+        char *cad = NULL;
+        size_t largo = 0;
+
+        switch(opcion){
+            case 1:
+                printf("Cadena (solo 0 y 1, max %d): ", MAX_LEN);
+                cad = leerCadenaUsuario(&largo);
+                if(cad && !validarCadena(cad, largo)){
+                    free(cad);
+                    cad = NULL;
+                }
+                break;
+            case 2: cad = generarCadenas(1, &largo); break;
+            case 3: cad = generarCadenas(2, &largo); break;
+            case 4: pruebasBasicas();               break;
+            case 0:                                 break;
+            default: printf("Opcion invalida\n");
+        }
+
+        if(cad){
+            procesarCadenas(cad, largo);
+            free(cad);
+        }
+    } while(opcion != 0);
 
     return 0;
 }
